@@ -95,12 +95,12 @@ Source: [github.com/0xsarwagya/local](https://github.com/0xsarwagya/local)
 
 Experimental. The protocol is versioned and the v1 wire format is pinned by
 test vectors, but the API may still change before 1.0. Read the
-[security model](https://oss.sarwagya.wtf/ghost/docs/security) before
+[security model](https://sarwagya.wtf/open-source/ghost/docs/security) before
 relying on it — especially what Ghost does not prove.
 
 ## Documentation
 
-https://oss.sarwagya.wtf/ghost/docs
+https://sarwagya.wtf/open-source/ghost/docs
 
 ## License
 
