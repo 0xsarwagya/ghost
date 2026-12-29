@@ -34,9 +34,9 @@ try {
 | `SIGNING_FAILED` | The runtime failed during the signature operation itself. |
 | `INVALID_CHALLENGE` | A challenge or proof is malformed, bound to a different identity, or fails an expectation you configured. |
 | `CHALLENGE_EXPIRED` | `expiresAt` has passed — locally at `sign()`, or at the verifier. |
-| `CHALLENGE_REUSED` | The nonce was already consumed. Replay, double-submit, or a shared store misconfiguration. |
+| `CHALLENGE_REUSED` | The challenge was already consumed, or this server never issued it. Replay, double-submit, a client-made challenge, or issuing and verifying against different stores. |
 | `AUDIENCE_MISMATCH` | The proof was issued for a different audience than this verifier serves. |
-| `INVALID_SIGNATURE` | The signature does not verify, or the ghost ID does not match the public key. |
+| `INVALID_SIGNATURE` | The signature does not verify, the ghost ID does not match the public key, or your credential store does not list the credential as active. |
 | `UNSUPPORTED_VERSION` | A protocol version or algorithm this build does not speak. |
 
 Errors never contain key material. The `cause` chain preserves the native

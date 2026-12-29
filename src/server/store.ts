@@ -1,11 +1,16 @@
 /**
- * Replay protection state. `consume` must atomically mark a nonce as used
- * and return false if it already was. Implementations may drop entries
- * once `expiresAt` has passed — expired challenges are rejected before the
- * store is consulted.
+ * The challenges this server has issued and not yet seen answered. A
+ * `challengeKey` is an opaque digest of every signed field, so matching the
+ * key matches the whole challenge.
  */
 export interface ChallengeStore {
-  consume(nonce: string, expiresAt: number): Promise<boolean>;
+  /** Record an issued challenge. It may be dropped once `expiresAt` passes. */
+  issue(challengeKey: string, expiresAt: number): Promise<void>;
+  /**
+   * Atomically remove an issued, unexpired challenge. Returns false when
+   * there is none: never issued, already consumed, or expired.
+   */
+  consume(challengeKey: string): Promise<boolean>;
 }
 
 export interface GhostCredential {
@@ -31,38 +36,40 @@ export interface GhostCredentialStore {
 }
 
 /**
- * Single-process replay protection. Suitable for one server process, tests,
+ * Single-process challenge state. Suitable for one server process, tests,
  * and demos. Behind a load balancer or across restarts you need a shared
- * store (Redis, a database row with a unique constraint) — implement
- * ChallengeStore against it.
+ * store (Redis, a database table) — implement ChallengeStore against it.
  */
 export class InMemoryChallengeStore implements ChallengeStore {
-  private readonly consumed = new Map<string, number>();
+  private readonly issued = new Map<string, number>();
   private readonly now: () => number;
 
   constructor(options: { now?: () => number } = {}) {
     this.now = options.now ?? Date.now;
   }
 
-  // Synchronous check-then-set — atomic on a single JS event loop.
-  consume(nonce: string, expiresAt: number): Promise<boolean> {
+  issue(challengeKey: string, expiresAt: number): Promise<void> {
     this.sweep();
-    if (this.consumed.has(nonce)) {
-      return Promise.resolve(false);
-    }
-    this.consumed.set(nonce, expiresAt);
-    return Promise.resolve(true);
+    this.issued.set(challengeKey, expiresAt);
+    return Promise.resolve();
+  }
+
+  // Synchronous read-then-delete — atomic on a single JS event loop.
+  consume(challengeKey: string): Promise<boolean> {
+    const expiresAt = this.issued.get(challengeKey);
+    this.issued.delete(challengeKey);
+    return Promise.resolve(expiresAt !== undefined && this.now() <= expiresAt);
   }
 
   get size(): number {
-    return this.consumed.size;
+    return this.issued.size;
   }
 
   private sweep(): void {
     const now = this.now();
-    for (const [nonce, expiresAt] of this.consumed) {
+    for (const [challengeKey, expiresAt] of this.issued) {
       if (expiresAt < now) {
-        this.consumed.delete(nonce);
+        this.issued.delete(challengeKey);
       }
     }
   }
