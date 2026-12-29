@@ -1,6 +1,6 @@
 {
   "name": "@0xsarwagya/ghost",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Persistent cryptographic identity for web apps without accounts.",
   "type": "module",
   "license": "MIT",
