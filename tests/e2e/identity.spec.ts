@@ -83,7 +83,11 @@ test.describe("ghost identity persistence", () => {
     const store = new InMemoryChallengeStore();
     const credentials = new InMemoryGhostCredentialStore();
     credentials.register(first);
-    const challenge = createChallenge({ audience: AUDIENCE, action: "login" });
+    const challenge = await createChallenge({
+      audience: AUDIENCE,
+      action: "login",
+      challengeStore: store,
+    });
     const proof = await page.evaluate(
       (c) => window.__sign(c),
       challenge as unknown,
@@ -118,8 +122,10 @@ test.describe("ghost identity persistence", () => {
     await open(page);
     const ghost = await page.evaluate(() => window.__create());
 
-    const foreign = createChallenge({
+    const store = new InMemoryChallengeStore();
+    const foreign = await createChallenge({
       audience: AUDIENCE,
+      challengeStore: store,
       action: "login",
       ghostId: `ghost_1_${"a".repeat(32)}`,
     });
@@ -127,14 +133,19 @@ test.describe("ghost identity persistence", () => {
       "INVALID_CHALLENGE",
     );
 
-    const own = createChallenge({ audience: AUDIENCE, action: "login", ghostId: ghost.id });
+    const own = await createChallenge({
+      audience: AUDIENCE,
+      action: "login",
+      ghostId: ghost.id,
+      challengeStore: store,
+    });
     const proof = await page.evaluate((c) => window.__sign(c), own as unknown);
     const credentials = new InMemoryGhostCredentialStore();
     credentials.register(ghost);
     const result = await verifyGhostProof(proof, {
       expectedAudience: AUDIENCE,
       expectedGhostId: ghost.id,
-      challengeStore: new InMemoryChallengeStore(),
+      challengeStore: store,
       credentialStore: credentials,
     });
     expect(result.ok).toBe(true);
@@ -143,7 +154,8 @@ test.describe("ghost identity persistence", () => {
   test("expired challenges are refused locally", async ({ page }) => {
     await open(page);
     await page.evaluate(() => window.__create());
-    const expired = createChallenge({
+    const expired = await createChallenge({
+      challengeStore: new InMemoryChallengeStore(),
       audience: AUDIENCE,
       action: "login",
       ttlMs: 1,
@@ -196,8 +208,10 @@ test.describe("ghost identity persistence", () => {
 
     const credentials = new InMemoryGhostCredentialStore();
     credentials.register(recovered);
-    const challenge = createChallenge({
+    const store = new InMemoryChallengeStore();
+    const challenge = await createChallenge({
       audience: AUDIENCE,
+      challengeStore: store,
       action: "login",
       ghostId: recovered.id,
     });
@@ -205,7 +219,7 @@ test.describe("ghost identity persistence", () => {
     const result = await verifyGhostProof(proof, {
       expectedAudience: AUDIENCE,
       expectedGhostId: recovered.id,
-      challengeStore: new InMemoryChallengeStore(),
+      challengeStore: store,
       credentialStore: credentials,
     });
     expect(result.ok).toBe(true);

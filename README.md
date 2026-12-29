@@ -44,8 +44,12 @@ const store = new InMemoryChallengeStore();
 const credentials = new InMemoryGhostCredentialStore();
 credentials.register(ghost); // persist this in your own database in production
 
-// 1. Issue a one-time challenge.
-const challenge = createChallenge({ audience: "https://app.example", action: "login" });
+// 1. Issue a one-time challenge. The store records it; only issued challenges verify.
+const challenge = await createChallenge({
+  audience: "https://app.example",
+  action: "login",
+  challengeStore: store,
+});
 
 // 2. Verify the browser's proof.
 const result = await verifyGhostProof(proof, {

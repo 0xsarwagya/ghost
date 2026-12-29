@@ -41,18 +41,27 @@ test("pinned protocol vectors recompute in-engine", async ({ page }) => {
 test.describe("adversarial verification of browser-made proofs", () => {
   async function makeProof(
     page: Page,
-  ): Promise<{ proof: GhostProof; credentials: InMemoryGhostCredentialStore }> {
+  ): Promise<{
+    proof: GhostProof;
+    credentials: InMemoryGhostCredentialStore;
+    challengeStore: InMemoryChallengeStore;
+  }> {
     await page.goto("/identity.html");
     await page.waitForFunction(() => window.__ready === true);
     const ghost = await page.evaluate(() => window.__create());
     const credentials = new InMemoryGhostCredentialStore();
     credentials.register(ghost);
-    const challenge = createChallenge({ audience: AUDIENCE, action: "login" });
+    const challengeStore = new InMemoryChallengeStore();
+    const challenge = await createChallenge({
+      audience: AUDIENCE,
+      action: "login",
+      challengeStore,
+    });
     const proof = (await page.evaluate(
       (c) => window.__sign(c),
       challenge as unknown,
     )) as GhostProof;
-    return { proof, credentials };
+    return { proof, credentials, challengeStore };
   }
 
   async function expectCode(
@@ -73,11 +82,11 @@ test.describe("adversarial verification of browser-made proofs", () => {
   }
 
   test("the untampered proof verifies, each mutation fails typed", async ({ page }) => {
-    const { proof, credentials } = await makeProof(page);
+    const { proof, credentials, challengeStore } = await makeProof(page);
 
     const pristine = await verifyGhostProof(proof, {
       expectedAudience: AUDIENCE,
-      challengeStore: new InMemoryChallengeStore(),
+      challengeStore,
       credentialStore: credentials,
     });
     expect(pristine.ok).toBe(true);
@@ -115,11 +124,17 @@ test.describe("adversarial verification of browser-made proofs", () => {
     const ghost = await page.evaluate(() => window.__create());
     const credentials = new InMemoryGhostCredentialStore();
     credentials.register(ghost);
-    const challenge = createChallenge({ audience: AUDIENCE, action: "login", ttlMs: 60_000 });
+    const challengeStore = new InMemoryChallengeStore();
+    const challenge = await createChallenge({
+      audience: AUDIENCE,
+      action: "login",
+      ttlMs: 60_000,
+      challengeStore,
+    });
     const proof = await page.evaluate((c) => window.__sign(c), challenge as unknown);
     const result = await verifyGhostProof(proof, {
       expectedAudience: AUDIENCE,
-      challengeStore: new InMemoryChallengeStore(),
+      challengeStore,
       credentialStore: credentials,
       now: () => challenge.expiresAt + 1,
     });

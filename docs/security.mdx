@@ -42,14 +42,19 @@ application lets a ghost own.
 - *Key exfiltration via script.* The key is a non-extractable `CryptoKey`.
   There is no code path — in Ghost or in the platform — that returns the
   raw private bytes to JavaScript.
-- *Replay.* Nonces verify exactly once; challenges expire in minutes.
+- *Replay and pre-signing.* Only challenges your server issued verify, each
+  exactly once, and they expire in minutes. A script cannot invent a
+  challenge with a distant expiry and stockpile proofs for later.
 - *Cross-site proof reuse.* `audience` is inside the signed bytes; a proof
   for one audience is typed garbage at another.
 - *Consent scope creep.* `action` is inside the signed bytes; a login proof
   cannot authorize a deletion.
 - *Identity spoofing.* The verifier recomputes the ghost ID from the public
-  key for legacy identities, or checks the active credential registry for
-  stable recoverable identities. The ID field is never trusted by itself.
+  key, or checks your credential registry when you supply one. The ID field
+  is never trusted by itself.
+- *Revoked credentials.* With a credential store, every credential must be
+  active in it. Key-derived legacy IDs get no exception. Without a store
+  nothing can be revoked.
 - *Cross-origin correlation.* Storage is origin-scoped, so identities are
   pairwise by default.
 
@@ -89,7 +94,8 @@ the secret. If the user loses the recovery secret, Ghost cannot help.
 ## Practices the packages enforce or expect
 
 - Challenges are random (32-byte nonces), short-lived, and single-use — the
-  provided `createChallenge` and stores make the safe path the easy path.
+  provided `createChallenge` records each one, and the verifier refuses any
+  it has no record of.
 - Signatures cover deterministic canonical bytes, never ad-hoc JSON.
 - Stable Ghost IDs require an application credential registry; do not treat
   a random claimed `ghostId` plus a valid signature as sufficient.

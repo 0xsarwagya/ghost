@@ -4,20 +4,22 @@ import { PUBLIC_KEY_BYTES, SIGNATURE_BYTES } from "../protocol/constants.js";
 import { decodeBase64Url } from "../protocol/encoding.js";
 import { deriveCredentialId, deriveGhostId } from "../protocol/identity.js";
 import { assertProofShape } from "../protocol/proof.js";
+import { deriveChallengeKey } from "./challenge.js";
 import type { ChallengeStore, GhostCredentialStore } from "./store.js";
 
 export interface VerifyGhostProofOptions {
   /** The audience value this server issues challenges for. */
   expectedAudience: string;
-  /** Replay protection — a nonce verifies successfully exactly once. */
+  /** The store `createChallenge` recorded into — each issued challenge verifies once. */
   challengeStore: ChallengeStore;
   /** Require the challenge to carry this exact action. */
   expectedAction?: string;
   /** Require the proof to come from this exact identity. */
   expectedGhostId?: string;
   /**
-   * Registry of credentials authorized for stable Ghost IDs. Required for
-   * recoverable identities whose ghost ID is not derived from the public key.
+   * Registry of active credentials. When supplied it decides for every ghost
+   * ID: a revoked, superseded, or unregistered credential is refused. Required
+   * for stable ghost IDs, which are not derived from the public key.
    */
   credentialStore?: GhostCredentialStore;
   now?: () => number;
@@ -44,9 +46,9 @@ function reject(code: GhostErrorCode, message: string): GhostVerification {
  * result, not an exception. Only caller misconfiguration throws.
  *
  * A cryptographically valid signature is not enough: expiry, audience,
- * action, identity binding, and one-time nonce consumption are all
- * enforced here. The nonce is consumed last, so a failed proof never
- * burns a challenge.
+ * action, identity binding, credential status, and one-time consumption of
+ * a challenge this server issued are all enforced here. The challenge is
+ * consumed last, so a failed proof never burns it.
  */
 export async function verifyGhostProof(
   proof: unknown,
@@ -62,10 +64,13 @@ export async function verifyGhostProof(
       operation: "verifyGhostProof",
     });
   }
-  if (typeof options.challengeStore?.consume !== "function") {
+  if (
+    typeof options.challengeStore?.issue !== "function" ||
+    typeof options.challengeStore.consume !== "function"
+  ) {
     throw new GhostError({
       code: "INVALID_CHALLENGE",
-      message: "options.challengeStore must implement consume()",
+      message: "options.challengeStore must implement issue() and consume()",
       operation: "verifyGhostProof",
     });
   }
@@ -134,14 +139,15 @@ export async function verifyGhostProof(
     return reject("INVALID_SIGNATURE", "credential ID does not match the public key");
   }
 
-  const legacyKeyDerivedGhostId = await deriveGhostId(publicKeyRaw, cryptoApi.subtle);
-  if (legacyKeyDerivedGhostId !== proof.ghostId) {
-    if (options.credentialStore === undefined) {
+  if (options.credentialStore === undefined) {
+    const keyDerivedGhostId = await deriveGhostId(publicKeyRaw, cryptoApi.subtle);
+    if (keyDerivedGhostId !== proof.ghostId) {
       return reject(
         "INVALID_SIGNATURE",
         "stable ghost ID requires a registered active credential",
       );
     }
+  } else {
     const credentialActive = await options.credentialStore.isCredentialActive(
       proof.ghostId,
       proof.credentialId,
@@ -174,12 +180,13 @@ export async function verifyGhostProof(
     return reject("INVALID_SIGNATURE", "signature does not verify");
   }
 
-  const consumed = await options.challengeStore.consume(
-    challenge.nonce,
-    challenge.expiresAt,
-  );
+  const challengeKey = await deriveChallengeKey(challenge, cryptoApi.subtle);
+  const consumed = await options.challengeStore.consume(challengeKey);
   if (!consumed) {
-    return reject("CHALLENGE_REUSED", "challenge nonce has already been used");
+    return reject(
+      "CHALLENGE_REUSED",
+      "challenge was already used or was never issued by this server",
+    );
   }
 
   return {

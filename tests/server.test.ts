@@ -3,9 +3,14 @@ import { describe, expect, it } from "vitest";
 import { isGhostError } from "../src/errors.js";
 import { encodeBase64Url } from "../src/protocol/encoding.js";
 import { createRecoverySecret } from "../src/protocol/identity.js";
+import type { GhostChallenge } from "../src/protocol/challenge.js";
 import type { GhostProof } from "../src/protocol/proof.js";
-import { createChallenge } from "../src/server/challenge.js";
-import { InMemoryChallengeStore } from "../src/server/store.js";
+import { createChallenge, deriveChallengeKey } from "../src/server/challenge.js";
+import {
+  InMemoryChallengeStore,
+  InMemoryGhostCredentialStore,
+  type GhostCredential,
+} from "../src/server/store.js";
 import { verifyGhostProof, type VerifyGhostProofOptions } from "../src/server/verify.js";
 import {
   BOUND_CHALLENGE,
@@ -32,12 +37,23 @@ function validProof(): GhostProof {
   };
 }
 
-function options(
+async function storeWithIssued(
+  ...challenges: GhostChallenge[]
+): Promise<InMemoryChallengeStore> {
+  const store = new InMemoryChallengeStore();
+  for (const challenge of challenges) {
+    const challengeKey = await deriveChallengeKey(challenge, globalThis.crypto.subtle);
+    await store.issue(challengeKey, challenge.expiresAt);
+  }
+  return store;
+}
+
+async function options(
   overrides: Partial<VerifyGhostProofOptions> = {},
-): VerifyGhostProofOptions {
+): Promise<VerifyGhostProofOptions> {
   return {
     expectedAudience: AUDIENCE,
-    challengeStore: new InMemoryChallengeStore(),
+    challengeStore: await storeWithIssued(UNBOUND_CHALLENGE, BOUND_CHALLENGE),
     ...overrides,
   };
 }
@@ -47,7 +63,7 @@ async function expectRejection(
   code: string,
   overrides: Partial<VerifyGhostProofOptions> = {},
 ): Promise<void> {
-  const result = await verifyGhostProof(proof, options(overrides));
+  const result = await verifyGhostProof(proof, await options(overrides));
   expect(result.ok).toBe(false);
   if (!result.ok) {
     expect(result.code).toBe(code);
@@ -56,7 +72,7 @@ async function expectRejection(
 
 describe("verifyGhostProof", () => {
   it("accepts a valid proof", async () => {
-    const result = await verifyGhostProof(validProof(), options());
+    const result = await verifyGhostProof(validProof(), await options());
     expect(result).toEqual({
       ok: true,
       ghostId: FIXTURE_GHOST_ID,
@@ -72,13 +88,41 @@ describe("verifyGhostProof", () => {
     proof.signature = encodeBase64Url(hexToBytes(BOUND_SIGNATURE_HEX));
     const result = await verifyGhostProof(
       proof,
-      options({ expectedAction: "delete-note", expectedGhostId: FIXTURE_GHOST_ID }),
+      await options({ expectedAction: "delete-note", expectedGhostId: FIXTURE_GHOST_ID }),
     );
     expect(result.ok).toBe(true);
   });
 
+  it("refuses a validly signed challenge this server never issued", async () => {
+    await expectRejection(validProof(), "CHALLENGE_REUSED", {
+      challengeStore: new InMemoryChallengeStore(),
+    });
+  });
+
+  it.each<[string, Partial<GhostChallenge>]>([
+    ["audience", { audience: "https://other.test" }],
+    ["action", { action: "read" }],
+    ["expiry", { expiresAt: UNBOUND_CHALLENGE.expiresAt - 1 }],
+    ["ghost ID", { ghostId: FIXTURE_GHOST_ID }],
+  ])("refuses a challenge issued with a different %s", async (_field, issuedFields) => {
+    await expectRejection(validProof(), "CHALLENGE_REUSED", {
+      challengeStore: await storeWithIssued({ ...UNBOUND_CHALLENGE, ...issuedFields }),
+    });
+  });
+
+  it("throws GhostError for a store that only tracks used nonces", async () => {
+    const usedNonces = new Set<string>();
+    const usedNonceStore = {
+      consume: async (nonce: string) =>
+        !usedNonces.has(nonce) && usedNonces.add(nonce) !== undefined,
+    } as unknown as InMemoryChallengeStore;
+    await expect(
+      verifyGhostProof(validProof(), await options({ challengeStore: usedNonceStore })),
+    ).rejects.toSatisfy(isGhostError);
+  });
+
   it("rejects a replayed nonce with CHALLENGE_REUSED", async () => {
-    const shared = options();
+    const shared = await options();
     expect((await verifyGhostProof(validProof(), shared)).ok).toBe(true);
     const replayed = await verifyGhostProof(validProof(), shared);
     expect(replayed.ok).toBe(false);
@@ -88,7 +132,7 @@ describe("verifyGhostProof", () => {
   });
 
   it("does not burn the nonce when verification fails", async () => {
-    const shared = options();
+    const shared = await options();
     const tampered = validProof();
     tampered.challenge.action = "admin";
     const failed = await verifyGhostProof(tampered, shared);
@@ -189,10 +233,54 @@ describe("verifyGhostProof", () => {
   });
 });
 
+describe("verifyGhostProof with a credential store and a key-derived ghost ID", () => {
+  function storeWith(
+    status: NonNullable<GhostCredential["status"]>,
+  ): InMemoryGhostCredentialStore {
+    const credentials = new InMemoryGhostCredentialStore();
+    credentials.register({
+      ghostId: FIXTURE_GHOST_ID,
+      credentialId: FIXTURE_CREDENTIAL_ID,
+      publicKey: FIXTURE_PUBLIC_KEY_BASE64URL,
+      status,
+    });
+    return credentials;
+  }
+
+  it("accepts an active credential", async () => {
+    const result = await verifyGhostProof(
+      validProof(),
+      await options({ credentialStore: storeWith("active") }),
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it("refuses a credential revoked after registration", async () => {
+    const credentialStore = storeWith("active");
+    credentialStore.revoke(FIXTURE_GHOST_ID, FIXTURE_CREDENTIAL_ID);
+    await expectRejection(validProof(), "INVALID_SIGNATURE", { credentialStore });
+  });
+
+  it("refuses a superseded credential", async () => {
+    await expectRejection(validProof(), "INVALID_SIGNATURE", {
+      credentialStore: storeWith("superseded"),
+    });
+  });
+
+  it("refuses an unregistered credential", async () => {
+    await expectRejection(validProof(), "INVALID_SIGNATURE", {
+      credentialStore: new InMemoryGhostCredentialStore(),
+    });
+  });
+});
+
 describe("createChallenge", () => {
-  it("creates a well-formed challenge with fresh nonces", () => {
-    const first = createChallenge({ audience: AUDIENCE, action: "login" });
-    const second = createChallenge({ audience: AUDIENCE, action: "login" });
+  const challengeStore = new InMemoryChallengeStore();
+  const input = { audience: AUDIENCE, action: "login", challengeStore };
+
+  it("creates a well-formed challenge with fresh nonces", async () => {
+    const first = await createChallenge(input);
+    const second = await createChallenge(input);
     expect(first.version).toBe(1);
     expect(first.audience).toBe(AUDIENCE);
     expect(first.action).toBe("login");
@@ -201,59 +289,71 @@ describe("createChallenge", () => {
     expect(first.ghostId).toBeUndefined();
   });
 
-  it("applies ttl relative to the injected clock", () => {
-    const challenge = createChallenge({
-      audience: AUDIENCE,
-      action: "login",
+  it("records the challenge so it can be consumed once", async () => {
+    const challenge = await createChallenge(input);
+    const challengeKey = await deriveChallengeKey(challenge, globalThis.crypto.subtle);
+    expect(await challengeStore.consume(challengeKey)).toBe(true);
+  });
+
+  it("applies ttl relative to the injected clock", async () => {
+    const challenge = await createChallenge({
+      ...input,
       ttlMs: 5_000,
       now: () => 1_000_000,
     });
     expect(challenge.expiresAt).toBe(1_005_000);
   });
 
-  it("binds to an identity when asked", () => {
-    const challenge = createChallenge({
-      audience: AUDIENCE,
-      action: "login",
-      ghostId: FIXTURE_GHOST_ID,
-    });
+  it("binds to an identity when asked", async () => {
+    const challenge = await createChallenge({ ...input, ghostId: FIXTURE_GHOST_ID });
     expect(challenge.ghostId).toBe(FIXTURE_GHOST_ID);
   });
 
-  it("rejects bad input with GhostError", () => {
+  it("rejects bad input with GhostError", async () => {
     const bad = [
-      { audience: "", action: "login" },
-      { audience: AUDIENCE, action: "" },
-      { audience: AUDIENCE, action: "login", ghostId: "ghost_1_nope" },
-      { audience: AUDIENCE, action: "login", ttlMs: 0 },
-      { audience: AUDIENCE, action: "login", ttlMs: 1.5 },
+      { ...input, audience: "" },
+      { ...input, action: "" },
+      { ...input, ghostId: "ghost_1_nope" },
+      { ...input, ttlMs: 0 },
+      { ...input, ttlMs: 1.5 },
+      { audience: AUDIENCE, action: "login" } as typeof input,
     ];
-    for (const input of bad) {
-      expect(() => createChallenge(input)).toThrow(expect.toSatisfy(isGhostError));
+    for (const badInput of bad) {
+      await expect(createChallenge(badInput)).rejects.toSatisfy(isGhostError);
     }
   });
 });
 
 describe("InMemoryChallengeStore", () => {
-  it("consumes a nonce exactly once under concurrency", async () => {
+  it("consumes an issued challenge exactly once under concurrency", async () => {
     const store = new InMemoryChallengeStore();
+    await store.issue("key", Date.now() + 60_000);
     const results = await Promise.all(
-      Array.from({ length: 50 }, () => store.consume("nonce", Date.now() + 60_000)),
+      Array.from({ length: 50 }, () => store.consume("key")),
     );
     expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  it("refuses a challenge it never issued", async () => {
+    expect(await new InMemoryChallengeStore().consume("key")).toBe(false);
+  });
+
+  it("refuses an expired challenge", async () => {
+    let now = 1_000;
+    const store = new InMemoryChallengeStore({ now: () => now });
+    await store.issue("key", 2_000);
+    now = 2_001;
+    expect(await store.consume("key")).toBe(false);
   });
 
   it("sweeps expired entries", async () => {
     let now = 1_000;
     const store = new InMemoryChallengeStore({ now: () => now });
-    await store.consume("a", 2_000);
-    await store.consume("b", 5_000);
-    expect(store.size).toBe(2);
+    await store.issue("a", 2_000);
+    await store.issue("b", 5_000);
     now = 3_000;
-    await store.consume("c", 5_000);
+    await store.issue("c", 5_000);
     expect(store.size).toBe(2); // "a" swept, "b" and "c" remain
-    // A swept nonce could in principle be consumed again — that is fine,
-    // because expired challenges never reach the store.
   });
 });
 
